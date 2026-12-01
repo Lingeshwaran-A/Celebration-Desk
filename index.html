@@ -242,6 +242,13 @@ h3 .cp{font-weight:inherit}
 .findfilters{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .findfilters select{min-height:38px;max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--surface,transparent);color:var(--ink);padding:0 8px;font:500 13px var(--font-body)}
 .findfilters select.on{border-color:var(--accent);color:var(--accent)}
+.snum{flex:none;min-width:34px;height:34px;padding:0 8px;box-sizing:border-box;border-radius:11px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font:800 13px var(--font-display);font-variant-numeric:tabular-nums}
+.fbadges{display:flex;gap:8px;flex:none}
+.sbadge{min-width:60px;padding:6px 10px;border-radius:14px;display:grid;justify-items:center;line-height:1.1;border:1px solid transparent}
+.sbadge b{font:800 22px var(--font-display);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.sbadge span{font:700 10px var(--font-body);letter-spacing:.08em;text-transform:uppercase;opacity:.85;margin-top:2px}
+.sbadge.age{color:var(--bday);background:color-mix(in srgb,var(--bday) 13%,transparent);border-color:color-mix(in srgb,var(--bday) 28%,transparent)}
+.sbadge.exp{color:var(--anniv);background:color-mix(in srgb,var(--anniv) 13%,transparent);border-color:color-mix(in srgb,var(--anniv) 28%,transparent)}
 .fdet{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font:500 12.5px var(--font-body);color:var(--ink)}
 .fdet i{font-style:normal;color:var(--muted);font-weight:600;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;margin-right:5px}
 .frow{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 14px}
@@ -309,6 +316,9 @@ label.btn{display:inline-flex;align-items:center}
 @media (prefers-reduced-motion:no-preference){
  .btn,.tab,.pill,.seg button,.iconbtn,.daychip,.tile,.stat,.frow,.person,.logo,.cp,.co-row,select{transition:border-color .18s,color .18s,background-color .18s,filter .18s,transform .18s ease,box-shadow .22s ease}
  .frow:hover{transform:translateY(-3px);border-color:var(--accent);box-shadow:var(--shadow)}
+ .frow:hover .snum{background:var(--accent);color:var(--accent-ink)}
+ .frow:hover .sbadge{transform:scale(1.06)}
+ .snum,.sbadge{transition:transform .18s ease,background-color .18s,color .18s}
  .person:hover{border-color:var(--accent);box-shadow:var(--shadow)}
  .tile:hover,.stat:hover{transform:translateY(-4px) scale(1.03);box-shadow:var(--shadow)}
  .daychip:hover{transform:translateY(-3px);box-shadow:var(--shadow)}
@@ -320,6 +330,7 @@ label.btn{display:inline-flex;align-items:center}
  tbody tr:hover td{background:var(--surface-2)}
  select:hover{border-color:var(--accent)}
 }
+@media (max-width:640px){.frow{flex-wrap:wrap}.frow .fmain{flex:1 1 calc(100% - 52px)}.frow .fbadges{margin-left:44px}.frow>.btn{margin-left:auto}.sbadge{min-width:54px}}
 </style>
 <title>Celebration Desk</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -2739,7 +2750,13 @@ function renderFindFilters(db){
   box.append(so);
   box.append(h('button',{class:'btn sm',type:'button',text:'Clear filters',disabled:!(findFilterActive()||(state.findQuery||'').trim()),onclick:function(){findClearAll();renderFind();}}));
 }
-function findRow(r,open){
+function expShort(doj,t){
+  var mo=(t[0]-doj[0])*12+(t[1]-doj[1])-(t[2]<doj[2]?1:0);
+  if(mo<0)return ['–',''];
+  var y=Math.floor(mo/12),m=mo%12;
+  return y?[String(y),'yr'+(m?' '+m+'m':'')]:[String(m),'month'+(m===1?'':'s')];
+}
+function findRow(r,open,n){
   var k=personKey(r);
   if(state.editKey===fixKey(r)){state.findOpen[k]=1;delete state.findClosed[k];}
   var isOpen=(open&&!state.findClosed[k])||state.findOpen[k]||state.editKey===fixKey(r);
@@ -2751,13 +2768,17 @@ function findRow(r,open){
   var sub=[r.desig,r.company,r.loc].filter(Boolean).join(' · '),tt=todayLocal();
   var dets=h('div',{class:'fdet'},
     h('span',{},h('i',{text:'DOB'}),r.dob?fmtFull(r.dob):'–'),
-    h('span',{},h('i',{text:'Age'}),r.dob?String(ageOn(r.dob,tt)):'–'),
-    h('span',{},h('i',{text:'DOJ'}),r.doj?fmtFull(r.doj):'–'),
-    h('span',{},h('i',{text:'Experience'}),r.doj?tenureText(r.doj,tt):'–'));
+    h('span',{},h('i',{text:'DOJ'}),r.doj?fmtFull(r.doj):'–'));
+  var ex=r.doj?expShort(r.doj,tt):['–',''];
+  var badges=h('div',{class:'fbadges'},
+    h('div',{class:'sbadge age',title:'Age'},h('b',{text:r.dob?String(ageOn(r.dob,tt)):'–'}),h('span',{text:'Age'})),
+    h('div',{class:'sbadge exp',title:'Years of experience'+(r.doj?': '+tenureText(r.doj,tt):'')},h('b',{text:ex[0]}),h('span',{text:ex[1]||'Exp'})));
   var row=h('div',{class:'card frow'},
+    n?h('span',{class:'snum',text:String(n)}):null,
     h('div',{class:'fmain'},
       h('div',{class:'fname'},r.id?h('span',{class:'chip nw'},cpBtn(r.id,'','Click to copy Emp ID','Copied ID: '+r.id)):null,r.name?h('span',{class:'nmrow'},nameBtn(r),comboIcon(r)):'(no name)',r.fixed?h('span',{class:'chip bday nw',text:'Fixed'}):null),
       h('div',{class:'muted small',text:sub}),dets),
+    badges,
     h('button',{class:'btn sm',type:'button',text:'Details',onclick:function(){state.findOpen[k]=1;renderFind();}}));
   return row;
 }
@@ -2791,7 +2812,7 @@ function renderFind(){
   }
   if(!list.length){box.append(h('div',{class:'card empty',text:q.trim()?'Nobody matches "'+q+'"'+(act?' with these filters':'')+'. Try fewer words or clear a filter.':'Nobody matches these filters.'}));return;}
   var auto=list.length===1&&(q.trim()||act);
-  list.slice(0,cap).forEach(function(r){box.append(findRow(r,auto));});
+  list.slice(0,cap).forEach(function(r,i){box.append(findRow(r,auto,i+1));});
   if(list.length>cap)box.append(h('div',{class:'row'},h('button',{class:'btn',type:'button',text:'Show '+Math.min(FIND_PAGE,list.length-cap)+' more ('+(list.length-cap)+' left)',onclick:function(){state.findShown=cap+FIND_PAGE;renderFind();}}),h('button',{class:'btn primary',type:'button',text:'Show all ('+list.length+')',onclick:function(){state.findShown=list.length;renderFind();}})));
 }
 
