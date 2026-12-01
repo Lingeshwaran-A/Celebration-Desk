@@ -2792,7 +2792,7 @@ function renderFind(){
   if(!list.length){box.append(h('div',{class:'card empty',text:q.trim()?'Nobody matches "'+q+'"'+(act?' with these filters':'')+'. Try fewer words or clear a filter.':'Nobody matches these filters.'}));return;}
   var auto=list.length===1&&(q.trim()||act);
   list.slice(0,cap).forEach(function(r){box.append(findRow(r,auto));});
-  if(list.length>cap)box.append(h('div',{class:'row'},h('button',{class:'btn',type:'button',text:'Show '+Math.min(FIND_PAGE,list.length-cap)+' more ('+(list.length-cap)+' left)',onclick:function(){state.findShown=cap+FIND_PAGE;renderFind();}})));
+  if(list.length>cap)box.append(h('div',{class:'row'},h('button',{class:'btn',type:'button',text:'Show '+Math.min(FIND_PAGE,list.length-cap)+' more ('+(list.length-cap)+' left)',onclick:function(){state.findShown=cap+FIND_PAGE;renderFind();}}),h('button',{class:'btn primary',type:'button',text:'Show all ('+list.length+')',onclick:function(){state.findShown=list.length;renderFind();}})));
 }
 
 /* ---------- monthly history ---------- */
