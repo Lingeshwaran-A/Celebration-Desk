@@ -552,7 +552,9 @@ kbd{font:600 12px ui-monospace,Menlo,Consolas,monospace;padding:2px 7px;border-r
 .mslist label:hover{background:var(--surface-2)}
 .mslist label span{flex:1}
 .mslist label i{font-style:normal;color:var(--muted);font-size:12px}
-.ppath{display:block;margin-top:3px;font:500 11px var(--font-body);color:var(--muted);max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ppath{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;max-width:300px;white-space:normal}
+.ppath .pp{font:500 12.5px var(--font-body);color:var(--ink);overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;cursor:text;flex:1 1 140px}
+.cpbtn{min-height:26px;padding:2px 9px;font-size:11.5px}
 </style>
 </head>
 <body>
@@ -1227,7 +1229,8 @@ function buildPhotoIndex(names,dirs,paths){
     Object.keys(keys).forEach(function(k){if(k&&!idx.byId[k])idx.byId[k]=ent;});
     var nk=nname(toks.filter(function(t){return !/\d/.test(t);}).join(' '));
     if(nk&&!idx.byName[nk])idx.byName[nk]=ent;
-    idx.list.push({ent:ent,toks:photoToks(stem)});
+    var idLike=toks.some(function(t){return /^[A-Za-z]{0,6}[-_]?\d{2,}[A-Za-z]{0,3}$/.test(t);});
+    idx.list.push({ent:ent,toks:idLike?[]:photoToks(stem),idLike:idLike});
   });
   return idx;
 }
@@ -1258,7 +1261,7 @@ function photoFuzzy(){
   var e=effectiveRaw();if(!e)return null;
   var recs=e.records;
   if(fuzzyCache.ix===ix&&fuzzyCache.recs===recs)return fuzzyCache.res;
-  var res={map:{},amb:[],none:[],exactIds:0,exactNames:0},claimed={},pre={},info=[];
+  var res={map:{},amb:[],none:[],noId:[],exactIds:0,exactNames:0},claimed={},pre={},info=[];
   recs.forEach(function(r){
     var en=photoExact(r);
     if(en){claimed[en.name]=1;if(r.id&&state.photoIdx.byId[nid(r.id)]===en)res.exactIds++;else res.exactNames++;}
@@ -1269,7 +1272,7 @@ function photoFuzzy(){
   ix.list.forEach(function(p){
     if(claimed[p.ent.name])return;
     var pt=p.toks;
-    if(!pt.length||(pt.length===1&&pt[0].length<3)){res.none.push(p.ent);return;}
+    if(!pt.length||(pt.length===1&&pt[0].length<3)){res.none.push(p.ent);if(p.idLike)res.noId.push(p.ent);return;}
     var gen=pt.slice().sort(function(a,b){return b.length-a.length;})[0];
     var pool=gen.length>=2?(pre[gen.slice(0,2)]||[]):info,cands=[];
     pool.forEach(function(o){var sc=tokScore(pt,o.et);if(sc)cands.push({o:o,sc:sc});});
@@ -1520,6 +1523,10 @@ function refreshStatusBar(){
       h('button',{class:'btn sm',type:'button',text:'Mark all sent',onclick:function(){stAll('sent');}}),
       h('button',{class:'btn sm',type:'button',text:'Reset',onclick:function(){stAll('');}})));
 }
+function pathEl(entry){
+  var p=entry.path||entry.name;
+  return h('div',{class:'ppath'},h('span',{class:'pp',text:p,title:p}),fbBtn('Copy path',function(){return p;},'Path copied','btn sm cpbtn'));
+}
 function photoCell(e){
   var ps=e.ps,key=personKey(e.rec),td=h('td',{class:'nowrap'});
   var url=ps.entry?thumbUrl(ps.entry):null;
@@ -1530,7 +1537,7 @@ function photoCell(e){
     h('option',{value:'',text:auto}),h('option',{value:'yes',text:'Photo available'}),h('option',{value:'no',text:'No photo'}));
   sel.addEventListener('change',function(){setMark(key,sel.value,pk);});
   td.append(sel);
-  if(ps.entry)td.append(h('div',{class:'ppath',title:ps.entry.path||ps.entry.name,text:ps.entry.path||ps.entry.name}));
+  if(ps.entry)td.append(pathEl(ps.entry));
   return td;
 }
 function panel(type,list,res){
@@ -1797,21 +1804,23 @@ function photoReportEl(){
     var rows=likely.slice(0,150).map(function(m){
       var url=thumbUrl(m.entry),mk1=state.marks[personKey(m.rec)];
       return h('tr',{},
-        h('td',{},url?h('img',{class:'thumb',src:url,alt:'',width:'36',height:'36',loading:'lazy'}):null,h('span',{class:'nowrap',text:' '+m.entry.name})),
+        h('td',{style:'word-break:break-all;user-select:text'},url?h('img',{class:'thumb',src:url,alt:'',width:'36',height:'36',loading:'lazy'}):null,h('span',{text:' '+(m.entry.path||m.entry.name)})),
         h('td',{class:'nowrap',text:(m.rec.id?m.rec.id+' - ':'')+(m.rec.name||'')}),h('td',{text:m.rec.company||''}),
         h('td',{class:'nowrap'},mk1==='yes'?h('span',{class:'chip ok',text:'Confirmed'}):mk1==='no'?h('span',{class:'chip warn',text:'Marked wrong'}):
           h('span',{class:'row',style:'gap:4px'},h('button',{class:'btn sm',type:'button',text:'Correct',onclick:function(){mk(m.rec,'yes');}}),h('button',{class:'btn sm',type:'button',text:'Wrong',onclick:function(){mk(m.rec,'no');}}))));
     });
-    det.append(simpleTable(['Photo file','Employee','Company','Check'],rows));
+    det.append(simpleTable(['Photo file','Employee','Company','Check'],rows),h('div',{class:'row',style:'margin-top:8px'},fbBtn('Copy this list',function(){return likely.map(function(m){return m.entry.path+'  ->  '+(m.rec.id?m.rec.id+' - ':'')+(m.rec.name||'');}).join('\n');},'List copied','btn sm')));
     if(likely.length>150)det.append(h('p',{class:'muted small',text:'Showing the first 150.'}));
   }
   if(fz.amb.length){
     det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos fit more than one person (not matched automatically). Rename the file with the Emp ID.'}),
-      simpleTable(['Photo file','Could be'],fz.amb.slice(0,100).map(function(a){return h('tr',{},h('td',{class:'nowrap',text:a.ent.name}),h('td',{text:a.cands.slice(0,6).map(function(r){return (r.id?r.id+' - ':'')+(r.name||'');}).join('; ')+(a.cands.length>6?' ...':'')}));})));
+      simpleTable(['Photo file','Could be'],fz.amb.slice(0,100).map(function(a){return h('tr',{},h('td',{style:'word-break:break-all;user-select:text',text:a.ent.path||a.ent.name}),h('td',{text:a.cands.slice(0,6).map(function(r){return (r.id?r.id+' - ':'')+(r.name||'');}).join('; ')+(a.cands.length>6?' ...':'')}));})));
   }
   if(fz.none.length){
-    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos match nobody in the database (spelling or a new joiner?)'}),
-      h('p',{class:'muted small',text:fz.none.slice(0,80).map(function(e){return e.name;}).join(', ')+(fz.none.length>80?' ...':'')}));
+    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos match nobody in the database ('+fz.none.length+'). The Emp ID in the file name is not in the database, or the name is spelt differently.'}),
+      simpleTable(['Photo file'],fz.none.slice(0,300).map(function(e){return h('tr',{},h('td',{style:'word-break:break-all;user-select:text',text:e.path||e.name}));})),
+      h('div',{class:'row',style:'margin-top:8px'},fbBtn('Copy this list',function(){return fz.none.map(function(e){return e.path||e.name;}).join('\n');},'List copied','btn sm')));
+    if(fz.none.length>300)det.append(h('p',{class:'muted small',text:'Showing the first 300. Use Copy this list for all.'}));
   }
   return det;
 }
@@ -3037,7 +3046,7 @@ function personCard(r){
     if(sel.value)state.marks[key]=sel.value;else delete state.marks[key];
     lsSet(KEY_MARKS,state.marks);renderToday();renderFind();
   });
-  facts.append(h('div',{class:'fact'},h('span',{class:'fl',text:'Photo'}),sel,ps.entry?h('span',{class:'ppath',title:ps.entry.path||ps.entry.name,text:ps.entry.path||ps.entry.name}):null));
+  facts.append(h('div',{class:'fact'},h('span',{class:'fl',text:'Photo'}),sel,ps.entry?pathEl(ps.entry):null));
   card.append(facts);
   if(r.fixed){
     var lines=Object.keys(r.fixed).map(function(k){
