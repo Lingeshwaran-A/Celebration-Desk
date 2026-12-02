@@ -1793,34 +1793,48 @@ function photoReportEl(){
   var fz=photoFuzzy(),ix=state.photoIdx;if(!fz||!ix)return null;
   var likely=[],full=0;
   Object.keys(fz.map).forEach(function(k){var m=fz.map[k];if(m.kind==='half')likely.push(m);else full++;});
+  state.photoSec=state.photoSec||{};
+  function fn(e){return String(e.name).split('/').pop();}
+  function who(r){return (r.id?r.id+' - ':'')+(r.name||'');}
+  function mk(rec,v){state.marks[personKey(rec)]=v;lsSet(KEY_MARKS,state.marks);var el=document.scrollingElement||document.documentElement,y=el.scrollTop;renderToday();el.scrollTop=y;}
   var det=h('details',{class:'cols'},h('summary',{},'Photo match report (whole folder) ',
     likely.length?h('span',{class:'chip bday nw',text:likely.length+' to confirm'}):null,
     fz.amb.length?h('span',{class:'chip warn nw',text:fz.amb.length+' unclear'}):null,
     fz.none.length?h('span',{class:'chip sample nw',text:fz.none.length+' with no employee'}):null));
-  det.append(h('p',{class:'muted small',text:'Matched by Emp ID: '+fz.exactIds+'. Matched by full name: '+(fz.exactNames+full)+'. Matched by first name or part of the name: '+likely.length+' (please confirm below). Photos in the folder: '+ix.count+'.'}));
-  function mk(rec,v){state.marks[personKey(rec)]=v;lsSet(KEY_MARKS,state.marks);var el=document.scrollingElement||document.documentElement,y=el.scrollTop;renderToday();el.scrollTop=y;}
+  if(state.photoRep)det.setAttribute('open','');
+  det.addEventListener('toggle',function(){state.photoRep=det.open;});
+  det.append(h('p',{class:'muted small',text:'Matched by Emp ID: '+fz.exactIds+'. Matched by full name: '+(fz.exactNames+full)+'. Photos in the folder: '+ix.count+'. Open a list below to see it.'}));
+  function sec(key,title,sub,chipCls,count,body,copies){
+    var d=h('details',{class:'cols',style:'margin-top:8px'},h('summary',{},title+' ',h('span',{class:'chip '+chipCls+' nw',text:String(count)})));
+    if(state.photoSec[key])d.setAttribute('open','');
+    d.addEventListener('toggle',function(){state.photoSec[key]=d.open;});
+    d.append(h('p',{class:'muted small',text:sub}),body,h('div',{class:'row',style:'margin-top:8px'},copies));
+    det.append(d);
+  }
   if(likely.length){
-    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'Matched by part of the name: is this the right person?'}));
-    var rows=likely.slice(0,150).map(function(m){
+    var rows=likely.slice(0,300).map(function(m){
       var url=thumbUrl(m.entry),mk1=state.marks[personKey(m.rec)];
       return h('tr',{},
-        h('td',{style:'word-break:break-all;user-select:text'},url?h('img',{class:'thumb',src:url,alt:'',width:'36',height:'36',loading:'lazy'}):null,h('span',{title:m.entry.path||m.entry.name,text:' '+String(m.entry.name).split('/').pop()})),
-        h('td',{class:'nowrap',text:(m.rec.id?m.rec.id+' - ':'')+(m.rec.name||'')}),h('td',{text:m.rec.company||''}),
+        h('td',{style:'word-break:break-all;user-select:text'},url?h('img',{class:'thumb',src:url,alt:'',width:'36',height:'36',loading:'lazy'}):null,h('span',{title:m.entry.path||m.entry.name,text:' '+fn(m.entry)})),
+        h('td',{class:'nowrap',text:who(m.rec)}),h('td',{text:m.rec.company||''}),
         h('td',{class:'nowrap'},mk1==='yes'?h('span',{class:'chip ok',text:'Confirmed'}):mk1==='no'?h('span',{class:'chip warn',text:'Marked wrong'}):
           h('span',{class:'row',style:'gap:4px'},h('button',{class:'btn sm',type:'button',text:'Correct',onclick:function(){mk(m.rec,'yes');}}),h('button',{class:'btn sm',type:'button',text:'Wrong',onclick:function(){mk(m.rec,'no');}}))));
     });
-    det.append(simpleTable(['Photo file','Employee','Company','Check'],rows),h('div',{class:'row',style:'margin-top:8px'},fbBtn('Copy this list',function(){return likely.map(function(m){return String(m.entry.name).split('/').pop()+'  ->  '+(m.rec.id?m.rec.id+' - ':'')+(m.rec.name||'');}).join('\n');},'List copied','btn sm')));
-    if(likely.length>150)det.append(h('p',{class:'muted small',text:'Showing the first 150.'}));
+    sec('likely','1. Matched by part of the name','Is this the right person? Press Correct or Wrong.','bday',likely.length,simpleTable(['Photo file','Employee','Company','Check'],rows),
+      [fbBtn('Copy file names',function(){return likely.map(function(m){return fn(m.entry);}).join('\n');},'File names copied','btn sm'),
+       fbBtn('Copy with employee',function(){return likely.map(function(m){return fn(m.entry)+'  ->  '+who(m.rec);}).join('\n');},'List copied','btn sm')]);
   }
   if(fz.amb.length){
-    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos fit more than one person (not matched automatically). Rename the file with the Emp ID.'}),
-      simpleTable(['Photo file','Could be'],fz.amb.slice(0,100).map(function(a){return h('tr',{},h('td',{style:'word-break:break-all;user-select:text',title:a.ent.path||a.ent.name,text:String(a.ent.name).split('/').pop()}),h('td',{text:a.cands.slice(0,6).map(function(r){return (r.id?r.id+' - ':'')+(r.name||'');}).join('; ')+(a.cands.length>6?' ...':'')}));})));
+    sec('amb','2. Photos that fit more than one person','Not matched automatically. Rename the file with the Emp ID.','warn',fz.amb.length,
+      simpleTable(['Photo file','Could be'],fz.amb.slice(0,300).map(function(a){return h('tr',{},h('td',{style:'word-break:break-all;user-select:text',title:a.ent.path||a.ent.name,text:fn(a.ent)}),h('td',{text:a.cands.slice(0,6).map(who).join('; ')+(a.cands.length>6?' ...':'')}));})),
+      [fbBtn('Copy file names',function(){return fz.amb.map(function(a){return fn(a.ent);}).join('\n');},'File names copied','btn sm'),
+       fbBtn('Copy with names',function(){return fz.amb.map(function(a){return fn(a.ent)+'  ->  '+a.cands.map(who).join('; ');}).join('\n');},'List copied','btn sm')]);
   }
   if(fz.none.length){
-    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos match nobody in the database ('+fz.none.length+'). The Emp ID in the file name is not in the database, or the name is spelt differently.'}),
-      simpleTable(['Photo file'],fz.none.slice(0,300).map(function(e){return h('tr',{},h('td',{style:'word-break:break-all;user-select:text',title:e.path||e.name,text:String(e.name).split('/').pop()}));})),
-      h('div',{class:'row',style:'margin-top:8px'},fbBtn('Copy this list',function(){return fz.none.map(function(e){return String(e.name).split('/').pop();}).join('\n');},'List copied','btn sm')));
-    if(fz.none.length>300)det.append(h('p',{class:'muted small',text:'Showing the first 300. Use Copy this list for all.'}));
+    sec('none','3. Photos that match nobody','The Emp ID in the file name is not in the database, or the name is spelt differently.','sample',fz.none.length,
+      simpleTable(['Photo file'],fz.none.slice(0,300).map(function(e){return h('tr',{},h('td',{style:'word-break:break-all;user-select:text',title:e.path||e.name,text:fn(e)}));})),
+      [fbBtn('Copy file names',function(){return fz.none.map(fn).join('\n');},'File names copied','btn sm'),
+       fz.none.length>300?h('span',{class:'muted small',text:'Table shows the first 300. Copy has all '+fz.none.length+'.'}):null]);
   }
   return det;
 }
