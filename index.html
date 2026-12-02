@@ -851,6 +851,8 @@ var state={
     mailGroups:(Array.isArray(saved.mailGroups)?saved.mailGroups:[]).filter(function(g){return g&&typeof g.id==='string';}).map(function(g){return {id:g.id,name:String(g.name||''),hr:String(g.hr||''),cos:Array.isArray(g.cos)?g.cos.map(String):[]};}),
     mailSig:typeof saved.mailSig==='string'?saved.mailSig:'',
     findMulti:saved.findMulti===true,
+    backupDays:typeof saved.backupDays==='number'&&saved.backupDays>=0?saved.backupDays:7,
+    backupSnooze:typeof saved.backupSnooze==='number'?saved.backupSnooze:0,
     mailTpl:(saved.mailTpl&&typeof saved.mailTpl==='object'&&!Array.isArray(saved.mailTpl))?saved.mailTpl:{},
     mailTplList:Array.isArray(saved.mailTplList)?saved.mailTplList:[],
     mailOpen:saved.mailOpen===true,
@@ -875,7 +877,7 @@ var state={
   clearArmed:false,
   dbClearArmed:false,undoArmed:false,updMonth:null,pendingRestore:null,
   photoClearArmed:false,
-  photoNames:null,photoIdx:null,photoFiles:{},photoSaved:0,
+  photoNames:null,photoIdx:null,photoFiles:{},photoDirs:{},photoSaved:0,
   dl:null
 };
 function persistSettings(){lsSet(KEY_SET,state.settings);}
@@ -1208,26 +1210,93 @@ function rangeLabel(r){return cmpDate(r[0],r[1])===0?fmtLong(r[0]):fmtShortWd(r[
 var IMG_RX=/\.(jpe?g|png|webp|gif|heic|heif|avif|bmp|tiff?)$/i;
 var SHOW_RX=/\.(jpe?g|png|webp|gif|avif|bmp)$/i;
 var thumbCache={};
-function buildPhotoIndex(names){
-  var idx={byId:{},byName:{},count:names.length};
+var PH_JUNK={photo:1,photos:1,img:1,image:1,pic:1,pics:1,picture:1,final:1,copy:1,edited:1,edit:1,new:1,passport:1,size:1,card:1,dp:1,jpg:1,jpeg:1,png:1,id:1};
+function photoToks(stem){
+  return nname(stem.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/\d+/g,' ')).split(' ').filter(function(t){return t&&!PH_JUNK[t];});
+}
+function buildPhotoIndex(names,dirs){
+  var idx={byId:{},byName:{},count:names.length,list:[]};
+  dirs=dirs||{};
   names.forEach(function(name){
     var stem=name.replace(/\.[^.]+$/,'');
     var toks=stem.split(/[^A-Za-z0-9]+/).filter(Boolean);
-    var ent={name:name},keys={};
+    var ent={name:name,dir:dirs[name]||''},keys={};
     keys[nid(stem)]=1;
     toks.forEach(function(t){if(/\d/.test(t)&&t.length>=3)keys[nid(t)]=1;});
     Object.keys(keys).forEach(function(k){if(k&&!idx.byId[k])idx.byId[k]=ent;});
     var nk=nname(toks.filter(function(t){return !/\d/.test(t);}).join(' '));
     if(nk&&!idx.byName[nk])idx.byName[nk]=ent;
+    idx.list.push({ent:ent,toks:photoToks(stem)});
   });
   return idx;
 }
-function photoFor(r){
+function photoExact(r){
   var ix=state.photoIdx;if(!ix)return null;
   if(r.id){var e=ix.byId[nid(r.id)];if(e)return e;}
   var n=nname(r.name);
   if(n&&ix.byName[n])return ix.byName[n];
+  return null;
+}
+var fuzzyCache={ix:null,recs:null,res:null};
+function tokScore(pt,et){
+  var used={},sc=0,exact=true;
+  for(var i=0;i<pt.length;i++){
+    var t=pt[i],hit=-1;
+    for(var j=0;j<et.length&&hit<0;j++){if(!used[j]&&et[j]===t)hit=j;}
+    if(hit<0)for(var j2=0;j2<et.length&&hit<0;j2++){
+      if(used[j2])continue;
+      if((t.length>=2&&et[j2].indexOf(t)===0)||(t.length===1&&pt.length>=2&&et[j2].charAt(0)===t)){hit=j2;exact=false;}
+    }
+    if(hit<0)return null;
+    used[hit]=1;sc+=t.length;
+  }
+  return {score:sc,full:exact&&pt.length===et.length};
+}
+function photoFuzzy(){
+  var ix=state.photoIdx;if(!ix)return null;
+  var e=effectiveRaw();if(!e)return null;
+  var recs=e.records;
+  if(fuzzyCache.ix===ix&&fuzzyCache.recs===recs)return fuzzyCache.res;
+  var res={map:{},amb:[],none:[],exactIds:0,exactNames:0},claimed={},pre={},info=[];
+  recs.forEach(function(r){
+    var en=photoExact(r);
+    if(en){claimed[en.name]=1;if(r.id&&state.photoIdx.byId[nid(r.id)]===en)res.exactIds++;else res.exactNames++;}
+    var et=nname(r.name).split(' ').filter(Boolean),o={r:r,et:et,pk:personKey(r),has:!!en};
+    info.push(o);
+    var seen={};et.forEach(function(t){if(t.length>=2){var k=t.slice(0,2);if(!seen[k]){seen[k]=1;(pre[k]=pre[k]||[]).push(o);}}});
+  });
+  ix.list.forEach(function(p){
+    if(claimed[p.ent.name])return;
+    var pt=p.toks;
+    if(!pt.length||(pt.length===1&&pt[0].length<3)){res.none.push(p.ent);return;}
+    var gen=pt.slice().sort(function(a,b){return b.length-a.length;})[0];
+    var pool=gen.length>=2?(pre[gen.slice(0,2)]||[]):info,cands=[];
+    pool.forEach(function(o){var sc=tokScore(pt,o.et);if(sc)cands.push({o:o,sc:sc});});
+    if(cands.length>1&&p.ent.dir){
+      var d=p.ent.dir.toLowerCase().replace(/[^a-z0-9]/g,'');
+      if(d){var nar=cands.filter(function(c){var co=String(c.o.r.company||'').toLowerCase().replace(/[^a-z0-9]/g,'');return co&&(co.indexOf(d)>=0||d.indexOf(co)>=0);});if(nar.length>=1)cands=nar;}
+    }
+    if(!cands.length){res.none.push(p.ent);return;}
+    if(cands.length>1){res.amb.push({ent:p.ent,cands:cands.map(function(c){return c.o.r;})});return;}
+    var c=cands[0],o=c.o;
+    if(o.has)return;
+    var cur=res.map[o.pk];
+    if(!cur||c.sc.score>cur.score)res.map[o.pk]={entry:p.ent,kind:c.sc.full?'full':'half',score:c.sc.score,rec:o.r};
+  });
+  fuzzyCache={ix:ix,recs:recs,res:res};
+  return res;
+}
+function photoFor(r){
+  var ix=state.photoIdx;if(!ix)return null;
+  var e=photoExact(r);if(e)return e;
+  var fz=photoFuzzy(),hit=fz&&fz.map[personKey(r)];
+  if(hit)return Object.assign({},hit.entry,{fuzzy:hit.kind==='half',how:hit.kind});
   return false;
+}
+function autoText(r){
+  if(!state.photoIdx)return 'Not checked';
+  var p=photoFor(r);
+  return p?(p.fuzzy?'Auto: likely '+p.name:'Auto: found in folder'):'Auto: not in folder';
 }
 function thumbUrl(p){
   var f=state.photoFiles&&state.photoFiles[p.name];
@@ -1238,28 +1307,46 @@ function thumbUrl(p){
 function setPhotos(files,replace){
   var imgs=Array.prototype.filter.call(files||[],function(f){return IMG_RX.test(f.name);});
   if(!imgs.length){flash('No photos found in that selection.');return;}
-  if(replace){Object.keys(thumbCache).forEach(function(k){try{URL.revokeObjectURL(thumbCache[k]);}catch(e){}});thumbCache={};state.photoFiles={};}
+  if(replace){state.photoDirs={};Object.keys(thumbCache).forEach(function(k){try{URL.revokeObjectURL(thumbCache[k]);}catch(e){}});thumbCache={};state.photoFiles={};}
   var names=replace?[]:(state.photoNames||[]).slice(),seen={};
   names.forEach(function(n){seen[n]=1;});
   imgs.forEach(function(f){
     if(!state.photoFiles[f.name])state.photoFiles[f.name]=f;
+    var rp=String(f.webkitRelativePath||'').split('/');if(rp.length>=2&&!state.photoDirs[f.name])state.photoDirs[f.name]=rp[rp.length-2];
     if(!seen[f.name]){seen[f.name]=1;names.push(f.name);}
   });
-  state.photoNames=names;state.photoSaved=Date.now();state.photoIdx=buildPhotoIndex(names);
-  lsSet(KEY_PHOTOS,{names:names,savedAt:state.photoSaved});
+  state.photoNames=names;state.photoSaved=Date.now();state.photoIdx=buildPhotoIndex(names,state.photoDirs);
+  lsSet(KEY_PHOTOS,{names:names,dirs:state.photoDirs,savedAt:state.photoSaved});
   flash(imgs.length+' photos read');
   renderToday();
 }
+function setPhotoNames(text,replace){
+  var names=replace?[]:(state.photoNames||[]).slice(),seen={},n=0;
+  if(replace)state.photoDirs={};
+  names.forEach(function(x){seen[x]=1;});
+  String(text||'').split(/\r?\n/).forEach(function(line){
+    line=line.trim().replace(/^["']|["']$/g,'');if(!line)return;
+    var parts=line.split(/[\\/]/).filter(Boolean),nm=parts[parts.length-1];
+    if(!nm)return;
+    if(!IMG_RX.test(nm)){if(/\.[A-Za-z0-9]{2,5}$/.test(nm))return;nm+='.jpg';}
+    if(parts.length>=2&&!state.photoDirs[nm])state.photoDirs[nm]=parts[parts.length-2];
+    if(!seen[nm]){seen[nm]=1;names.push(nm);n++;}
+  });
+  if(!names.length){flash('No file names found. Paste one file name per line.');return;}
+  state.photoNames=names;state.photoSaved=Date.now();state.photoIdx=buildPhotoIndex(names,state.photoDirs);
+  lsSet(KEY_PHOTOS,{names:names,dirs:state.photoDirs,savedAt:state.photoSaved});
+  flash(n+' file names read');renderToday();
+}
 function clearPhotos(){
   Object.keys(thumbCache).forEach(function(k){try{URL.revokeObjectURL(thumbCache[k]);}catch(e){}});
-  thumbCache={};state.photoFiles={};state.photoNames=null;state.photoIdx=null;state.photoClearArmed=false;
+  thumbCache={};state.photoFiles={};state.photoNames=null;state.photoIdx=null;state.photoDirs={};state.photoClearArmed=false;
   lsDel(KEY_PHOTOS);renderToday();
 }
 function photoState(rec){
   var m=state.marks[personKey(rec)],entry=photoFor(rec);
   if(m==='yes')return {status:'yes',src:'manual',entry:entry||null};
   if(m==='no')return {status:'no',src:'manual',entry:null};
-  if(entry)return {status:'yes',src:'folder',entry:entry};
+  if(entry)return {status:'yes',src:entry.fuzzy?'likely':'folder',entry:entry};
   if(entry===false)return {status:'no',src:'folder',entry:null};
   return {status:null,src:'',entry:null};
 }
@@ -1385,7 +1472,7 @@ function photoCell(e){
   var ps=e.ps,key=personKey(e.rec),td=h('td',{class:'nowrap'});
   var url=ps.entry?thumbUrl(ps.entry):null;
   if(url)td.append(h('img',{class:'thumb',src:url,alt:'Photo of '+e.rec.name,width:'36',height:'36',loading:'lazy',decoding:'async'}));
-  var auto=state.photoIdx?(photoFor(e.rec)?'Auto: found in folder':'Auto: not in folder'):'Not checked';
+  var auto=autoText(e.rec);
   var pk=(e.years==null?'b':'a')+'|'+key;
   var sel=h('select',{class:'mini '+(ps.status==='yes'?'ok':ps.status==='no'?'warn':''),'aria-label':'Photo status for '+e.rec.name,'data-pk':pk,value:state.marks[key]||''},
     h('option',{value:'',text:auto}),h('option',{value:'yes',text:'Photo available'}),h('option',{value:'no',text:'No photo'}));
@@ -1642,6 +1729,39 @@ function peopleText(title,list,range){
   });
   return L.join('\n');
 }
+function photoReportEl(){
+  var fz=photoFuzzy(),ix=state.photoIdx;if(!fz||!ix)return null;
+  var likely=[],full=0;
+  Object.keys(fz.map).forEach(function(k){var m=fz.map[k];if(m.kind==='half')likely.push(m);else full++;});
+  var det=h('details',{class:'cols'},h('summary',{},'Photo match report (whole folder) ',
+    likely.length?h('span',{class:'chip bday nw',text:likely.length+' to confirm'}):null,
+    fz.amb.length?h('span',{class:'chip warn nw',text:fz.amb.length+' unclear'}):null,
+    fz.none.length?h('span',{class:'chip sample nw',text:fz.none.length+' with no employee'}):null));
+  det.append(h('p',{class:'muted small',text:'Matched by Emp ID: '+fz.exactIds+'. Matched by full name: '+(fz.exactNames+full)+'. Matched by first name or part of the name: '+likely.length+' (please confirm below). Photos in the folder: '+ix.count+'.'}));
+  function mk(rec,v){state.marks[personKey(rec)]=v;lsSet(KEY_MARKS,state.marks);var el=document.scrollingElement||document.documentElement,y=el.scrollTop;renderToday();el.scrollTop=y;}
+  if(likely.length){
+    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'Matched by part of the name: is this the right person?'}));
+    var rows=likely.slice(0,150).map(function(m){
+      var url=thumbUrl(m.entry),mk1=state.marks[personKey(m.rec)];
+      return h('tr',{},
+        h('td',{},url?h('img',{class:'thumb',src:url,alt:'',width:'36',height:'36',loading:'lazy'}):null,h('span',{class:'nowrap',text:' '+m.entry.name})),
+        h('td',{class:'nowrap',text:(m.rec.id?m.rec.id+' - ':'')+(m.rec.name||'')}),h('td',{text:m.rec.company||''}),
+        h('td',{class:'nowrap'},mk1==='yes'?h('span',{class:'chip ok',text:'Confirmed'}):mk1==='no'?h('span',{class:'chip warn',text:'Marked wrong'}):
+          h('span',{class:'row',style:'gap:4px'},h('button',{class:'btn sm',type:'button',text:'Correct',onclick:function(){mk(m.rec,'yes');}}),h('button',{class:'btn sm',type:'button',text:'Wrong',onclick:function(){mk(m.rec,'no');}}))));
+    });
+    det.append(simpleTable(['Photo file','Employee','Company','Check'],rows));
+    if(likely.length>150)det.append(h('p',{class:'muted small',text:'Showing the first 150.'}));
+  }
+  if(fz.amb.length){
+    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos fit more than one person (not matched automatically). Rename the file with the Emp ID.'}),
+      simpleTable(['Photo file','Could be'],fz.amb.slice(0,100).map(function(a){return h('tr',{},h('td',{class:'nowrap',text:a.ent.name}),h('td',{text:a.cands.slice(0,6).map(function(r){return (r.id?r.id+' - ':'')+(r.name||'');}).join('; ')+(a.cands.length>6?' ...':'')}));})));
+  }
+  if(fz.none.length){
+    det.append(h('p',{style:'margin-top:10px;font-weight:600',text:'These photos match nobody in the database (spelling or a new joiner?)'}),
+      h('p',{class:'muted small',text:fz.none.slice(0,80).map(function(e){return e.name;}).join(', ')+(fz.none.length>80?' ...':'')}));
+  }
+  return det;
+}
 function renderPhotoCard(res){
   var box=$('#photoCard');box.hidden=false;box.replaceChildren();
   var ix=state.photoIdx,people=peopleList(res),yes=0,no=[],unk=[];
@@ -1667,7 +1787,16 @@ function renderPhotoCard(res){
     state.marks={};state.marksClearArmed=false;lsDel(KEY_MARKS);renderToday();
   }}));
   box.append(acts);
+  box.append((function(){
+    var ta=h('textarea',{placeholder:'One file name per line, for example:\nAVS\\S-106.jpg\nTHS\\Priya.jpg','aria-label':'Photo file names',style:'min-height:110px'});
+    return h('details',{class:'cols'},h('summary',{text:'Photos are in OneDrive and not on this computer? Paste the file names'}),
+      h('p',{class:'muted small',text:'Only the names are needed, not the photos. Sync the OneDrive folder to this PC and choose it above (online-only files are fine, nothing downloads), or paste the names here. You can include the company folder, like AVS\\Priya.jpg, to help matching.'}),
+      ta,h('div',{class:'row',style:'margin-top:8px'},
+        h('button',{class:'btn primary',type:'button',text:'Use these names',onclick:function(){setPhotoNames(ta.value,true);}}),
+        h('button',{class:'btn',type:'button',text:'Add to existing list',onclick:function(){setPhotoNames(ta.value,false);}})));
+  })());
   if(ix)box.append(h('p',{class:'muted small',text:ix.count+' photos in the folder list'+(state.photoSaved?', read '+fmtSaved(state.photoSaved):'')+'. '+(Object.keys(state.photoFiles||{}).length?'Thumbnails show while this folder is open.':'Choose the folder again to see thumbnails.')}));
+  if(ix){var pr=photoReportEl();if(pr)box.append(pr);}
   if(!total){box.append(h('p',{class:'muted small',text:'Nobody is celebrating in this period.'}));return;}
   box.append(h('p',{},h('strong',{text:yes+' of '+total}),' have a photo, '+no.length+' missing, '+unk.length+' not checked.'));
   if(unk.length){
@@ -1777,6 +1906,7 @@ function renderToday(){
   renderCompanies(db,null);
   $('#fldFrom').hidden=$('#fldTo').hidden=state.settings.period!=='custom';
   var out=$('#todayResults');out.replaceChildren();
+  var bb=backupBanner();if(bb)out.append(bb);
   var pc=$('#photoCard');
   if(!db){
     pc.hidden=true;pc.replaceChildren();heroUpdate(null,null);
@@ -1882,16 +2012,16 @@ function mailData(db,all){
 }
 function typeWord(){var t=state.settings.mailType;return t==='b'?'Birthday':t==='a'?'Work Anniversary':'Birthday & Work Anniversary';}
 var TPL_DEF={
-  subject:'{type} Creatives - {dates} - {label}',
+  subject:'{type} {Creatives} - {dates} - {label}',
   greeting:'Hi {hr},',
-  intro:'Please find attached the {type_lower} creatives for {datelist}.',
+  intro:'Please find attached the {type_lower} {creatives} for {datelist}.',
   dateHead:'{date}',
-  headB:'Birthdays ({count})',
-  headA:'Work anniversaries ({count})',
-  headMiss:'Photos still needed ({count})'
+  headB:'{Birthdays} ({count})',
+  headA:'{Anniversaries} ({count})',
+  headMiss:'{Photos} still needed ({count})'
 };
 var TPL_LABELS=[['subject','Subject'],['greeting','Greeting'],['intro','Opening line'],['dateHead','Date heading'],['headB','Birthdays heading'],['headA','Anniversaries heading'],['headMiss','Photos-needed heading']];
-var TPL_TOKENS=['{hr}','{type}','{type_lower}','{dates}','{datelist}','{date}','{label}','{count}','{total}'];
+var TPL_TOKENS=['{hr}','{type}','{type_lower}','{creatives}','{Creatives}','{dates}','{datelist}','{date}','{label}','{count}','{total}'];
 function tplGet(k){var t=state.settings.mailTpl;return(t&&typeof t[k]==='string')?t[k]:TPL_DEF[k];}
 function tplFill(str,map){
   Object.keys(map).forEach(function(k){
@@ -1904,7 +2034,11 @@ function mailFor(groups,hr,ts){
   groups.forEach(function(g){items=items.concat(g.items);});
   var dates=ts.filter(function(t){return items.some(function(x){return cmpDate(x.t,t)===0;});});
   var label=groups.length===1?groups[0].label:'';
-  var M={hr:hr.trim()||'HR team',type:typeWord(),type_lower:typeWord().toLowerCase(),dates:dates.length?mailDatesText(dates):'',
+  var one=items.length===1,kinds={};items.forEach(function(x){kinds[x.kind]=1;});
+  var tw=typeWord();
+  if(one)tw=items[0].kind==='b'?'Birthday':'Work Anniversary';
+  function pl(n,sg,pu){return n===1?sg:pu;}
+  var M={hr:hr.trim()||'HR team',type:tw,type_lower:tw.toLowerCase(),creatives:one?'creative':'creatives',Creatives:one?'Creative':'Creatives',dates:dates.length?mailDatesText(dates):'',
     datelist:dates.map(function(t){return shortDM(t)+' ('+wd(t)+')';}).join(', '),label:label,count:'',total:String(items.length),date:''};
   var subject=tplFill(tplGet('subject'),M).trim();
   if(!dates.length)return {subject:subject,body:'Nothing to send for the selected dates.'};
@@ -1919,7 +2053,7 @@ function mailFor(groups,hr,ts){
       var list=items.filter(function(x){return x.kind===k&&cmpDate(x.t,t)===0;});
       if(!list.length)return;
       list.sort(function(x,y){var a=ncomp(x.e.rec.company),b=ncomp(y.e.rec.company);return a<b?-1:a>b?1:(x.e.rec.name||'').localeCompare(y.e.rec.name||'');});
-      L.push(tplFill(tplGet(k==='b'?'headB':'headA'),Object.assign({},M,{count:String(list.length)})));
+      L.push(tplFill(tplGet(k==='b'?'headB':'headA'),Object.assign({},M,{count:String(list.length),Birthdays:pl(list.length,'Birthday','Birthdays'),Anniversaries:pl(list.length,'Work anniversary','Work anniversaries')})));
       var n=0;
       list.forEach(function(x){
         var line=mailLine(x.e.rec,k==='a'?x.e.years:0);
@@ -1931,7 +2065,7 @@ function mailFor(groups,hr,ts){
     L.push('');
   });
   if(S.mailMissing&&miss.length){
-    L.push(tplFill(tplGet('headMiss'),Object.assign({},M,{count:String(miss.length)})));
+    L.push(tplFill(tplGet('headMiss'),Object.assign({},M,{count:String(miss.length),Photos:pl(miss.length,'Photo','Photos')})));
     miss.forEach(function(x,i){L.push((i+1)+'. '+(mailLine(x.e.rec,0)||x.e.rec.name||'(no name)')+' - for '+shortDM(x.t));});
     L.push('');
   }
@@ -2540,7 +2674,7 @@ function backupData(){
 }
 function downloadBackup(){
   var t=todayLocal();
-  saveFile('celebration-desk-backup-'+t[0]+'-'+pad(t[1])+'-'+pad(t[2])+'.json',JSON.stringify(backupData()),function(){state.settings.lastBackup=Date.now();persistSettings();renderUpdate();});
+  saveFile('celebration-desk-backup-'+t[0]+'-'+pad(t[1])+'-'+pad(t[2])+'.json',JSON.stringify(backupData()),function(){state.settings.lastBackup=Date.now();state.settings.backupSnooze=0;persistSettings();renderUpdate();renderToday();});
 }
 function restoreBackup(file){
   var fr=new FileReader();
@@ -2570,14 +2704,46 @@ function applyRestore(d){
   flash('Backup restored.');
   renderUpdate();renderToday();renderLog();renderHistory();renderFind();
 }
+function backupDue(){
+  var S=state.settings;if(!(S.backupDays>0))return null;
+  var m=state.master&&!state.master.sample?state.master:null;
+  if(!m&&!Object.keys(state.status).length&&!Object.keys(state.marks).length)return null;
+  if(S.backupSnooze&&Date.now()<S.backupSnooze)return null;
+  if(!S.lastBackup)return {never:true,days:0};
+  var d=Math.floor((Date.now()-S.lastBackup)/864e5);
+  return d>=S.backupDays?{never:false,days:d}:null;
+}
+function backupBanner(){
+  var due=backupDue();if(!due)return null;
+  return h('div',{class:'card notice backupnote'},
+    h('p',{},h('strong',{text:'Time to take a backup. '}),due.never?'You have not downloaded a backup yet.':'Last backup was '+due.days+(due.days===1?' day':' days')+' ago (you set a reminder every '+state.settings.backupDays+' days).'),
+    h('div',{class:'row'},
+      h('button',{class:'btn primary',type:'button',text:'Download backup',onclick:downloadBackup}),
+      h('button',{class:'btn',type:'button',text:'Remind me tomorrow',onclick:function(){state.settings.backupSnooze=Date.now()+864e5;persistSettings();renderToday();}}),
+      h('button',{class:'btn',type:'button',text:'Change reminder days',onclick:goUpdate})));
+}
 function backupRow(){
   var S=state.settings,m=state.master&&!state.master.sample?state.master:null,pr=state.pendingRestore;
   var fi=h('input',{type:'file',accept:'.json,application/json',hidden:true,'aria-label':'Choose a backup file'});
   fi.addEventListener('change',function(){if(fi.files[0])restoreBackup(fi.files[0]);fi.value='';});
   var stale=m&&S.lastBackup<m.savedAt;
+  var nd=h('input',{type:'number',min:'1',max:'365',placeholder:'Number of days, then press Enter','aria-label':'Backup reminder in days',hidden:true});
+  nd.addEventListener('keydown',function(e){if(e.key==='Enter'){var n=Math.round(+nd.value);if(n>=1&&n<=365){S.backupDays=n;S.backupSnooze=0;persistSettings();renderUpdate();renderToday();}else flash('Type a number from 1 to 365');}});
   var box=h('div',{class:'backup'},
     h('div',{class:'panel-head'},h('h3',{text:'Backup'}),stale?h('span',{class:'chip warn',text:S.lastBackup?'Not backed up since last update':'No backup yet'}):(S.lastBackup?h('span',{class:'chip ok',text:'Backed up '+fmtSaved(S.lastBackup)}):null)),
     h('p',{class:'muted small',text:'Your data lives in this browser only. Download a backup after each monthly update. If the browser data is cleared, or you open the tool on another computer, restore it from the file.'}),
+    h('div',{class:'field',style:'max-width:320px'},h('label',{text:'Remind me to back up'}),(function(){
+      var sl=h('select',{'aria-label':'Backup reminder'});
+      [[0,'Never'],[3,'Every 3 days'],[7,'Every 7 days'],[14,'Every 14 days'],[30,'Every 30 days']].forEach(function(o){var op=h('option',{value:String(o[0]),text:o[1]});if(+S.backupDays===o[0])op.selected=true;sl.append(op);});
+      if([0,3,7,14,30].indexOf(+S.backupDays)<0){var cu=h('option',{value:String(S.backupDays),text:'Every '+S.backupDays+' days'});cu.selected=true;sl.append(cu);}
+      var other=h('option',{value:'x',text:'Other number of days...'});sl.append(other);
+      sl.addEventListener('change',function(){
+        var v=sl.value;
+        if(v==='x'){nd.hidden=false;nd.focus();return;}
+        S.backupDays=+v;S.backupSnooze=0;persistSettings();renderUpdate();renderToday();
+      });
+      return sl;})()),
+    h('div',{class:'field',style:'max-width:320px'},nd),
     h('div',{class:'row'},
       (state.dl&&m)?h('button',{class:'btn',type:'button',text:'Download backup',onclick:downloadBackup}):null,
       h('button',{class:'btn',type:'button',text:'Restore from backup',onclick:function(){fi.click();}}),fi));
@@ -2811,7 +2977,7 @@ function personCard(r){
     facts.append(factRow('Next work anniversary',fmtLong(na),inDays(daysBetween(t,na))+', '+yrs+(yrs===1?' year':' years')));
   }else facts.append(factRow('Next work anniversary','','No joining date'));
   var ps=photoState(r),sel=h('select',{class:'mini '+(ps.status==='yes'?'ok':ps.status==='no'?'warn':''),'aria-label':'Photo status for '+r.name,value:state.marks[key]||''},
-    h('option',{value:'',text:state.photoIdx?(photoFor(r)?'Auto: found in folder':'Auto: not in folder'):'Not checked'}),h('option',{value:'yes',text:'Photo available'}),h('option',{value:'no',text:'No photo'}));
+    h('option',{value:'',text:autoText(r)}),h('option',{value:'yes',text:'Photo available'}),h('option',{value:'no',text:'No photo'}));
   sel.addEventListener('change',function(){
     if(sel.value)state.marks[key]=sel.value;else delete state.marks[key];
     lsSet(KEY_MARKS,state.marks);renderToday();renderFind();
@@ -3430,7 +3596,7 @@ var stored=lsGet(KEY_MASTER);
 if(stored&&stored.records&&stored.records.length)state.master=stored;
 else if(!lsGet(KEY_STARTED))seedSample();
 var sp=lsGet(KEY_PHOTOS);
-if(sp&&sp.names&&sp.names.length){state.photoNames=sp.names;state.photoSaved=sp.savedAt||0;state.photoIdx=buildPhotoIndex(sp.names);}
+if(sp&&sp.names&&sp.names.length){state.photoNames=sp.names;state.photoSaved=sp.savedAt||0;state.photoDirs=(sp.dirs&&typeof sp.dirs==='object')?sp.dirs:{};state.photoIdx=buildPhotoIndex(sp.names,state.photoDirs);}
 initControls();
 showView((location.hash||'').replace('#',''));
 renderToday();renderUpdate();renderLog();
